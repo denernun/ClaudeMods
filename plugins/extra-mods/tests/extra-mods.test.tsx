@@ -252,6 +252,21 @@ describe('toolbox', () => {
     expect((await menu.find({ key: 'zen-off' }))?.text).toMatch(/● Off/)
   })
 
+  test('"Save as default" offers the menu\'s settings to every session', async ($, on) => {
+    engineDraws(on)
+    const surface = 'terminal'
+    const corner = await $.ui.mount({ plugin: PLUGIN, surface, ...hint })
+    const menu = await $.ui.mount({ plugin: PLUGIN, surface, ...pane })
+    await corner.press({ key: 'tools-toggle' })
+    await menu.press({ key: 'open-zen' })
+    await menu.press({ key: 'zen-on' })
+    await menu.press({ key: 'zen-theme-green' })
+    await menu.press({ key: 'tools-back' })
+    expect(await menu.find({ key: 'defaults-save' })).toBeDefined()
+    expect(await menu.find({ key: 'defaults-forget' })).toBeDefined()
+    await menu.press({ key: 'defaults-save' })
+  })
+
   test('the mode page lists effort levels and new-session modes', async ($, on) => {
     engineDraws(on)
     const menu = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', ...pane })

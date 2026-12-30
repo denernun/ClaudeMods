@@ -500,14 +500,89 @@ async function trackEffort($: EngineInterface, level: unknown) {
   await $.store.set('lastSessionEffort', own)
 }
 
+// Defaults ---------------------------------------------------------------------
+
+// The settings saved with "Save as default", in ~/.claude/extra-mods/defaults.json.
+// Every session start puts them back over $.store, so a session left open from
+// before a change (all sessions share one store) can no longer undo it. Only the
+// menu's button writes this file.
+type Defaults = {
+  zenOn?: boolean
+  zenTheme?: ZenTheme
+  zenCustom?: ZenColors
+  zenCollapsed?: boolean
+  statusOn?: boolean
+  effort?: Effort
+  theme?: { slug: string; name: string } | null
+}
+
+async function defaultsPath($: EngineInterface) {
+  return `${await homeDir($)}/.claude/extra-mods/defaults.json`
+}
+
+async function readDefaults($: EngineInterface): Promise<Defaults | null> {
+  const path = await defaultsPath($)
+  if (!(await $.fs.exists(path))) return null
+  try {
+    const parsed = JSON.parse(await $.fs.read(path)) as unknown
+    return parsed !== null && typeof parsed === 'object' ? (parsed as Defaults) : null
+  } catch {
+    return null
+  }
+}
+
+// Saves what this session shows now as the default for every session.
+async function saveDefaults($: EngineInterface) {
+  const level = await read($, effort)
+  const defaults: Defaults = {
+    zenOn: await read($, zenOn),
+    zenTheme: await read($, zenTheme),
+    zenCustom: await read($, zenCustom),
+    zenCollapsed: await read($, zenCollapsed),
+    statusOn: await read($, statusOn),
+    ...(level === null ? {} : { effort: level }),
+    theme: ((await $.store.get('theme')) as Defaults['theme']) ?? null,
+  }
+  await $.fs.write(await defaultsPath($), `${JSON.stringify(defaults, null, 2)}\n`)
+  $.ui.toast('Saved as the default for every session')
+}
+
+async function forgetDefaults($: EngineInterface) {
+  const path = await defaultsPath($)
+  if (await $.fs.exists(path)) await $.fs.write(path, '{}\n')
+  $.ui.toast('Default forgotten: sessions keep the last change again')
+}
+
+// At session start: the saved defaults win over the shared store. A changed
+// theme is painted again, so Claude Code's theme file agrees with it.
+async function applyDefaults($: EngineInterface) {
+  const d = await readDefaults($)
+  if (d === null) return
+  if (typeof d.zenOn === 'boolean') await $.store.set('zenOn', d.zenOn)
+  if (d.zenTheme !== undefined && ZEN_THEMES.includes(d.zenTheme)) await $.store.set('zenTheme', d.zenTheme)
+  if (d.zenCustom !== undefined) await $.store.set('zenCustom', d.zenCustom)
+  if (typeof d.zenCollapsed === 'boolean') await $.store.set('zenCollapsed', d.zenCollapsed)
+  if (d.effort !== undefined && EFFORTS.includes(d.effort)) await $.store.set('effort', d.effort)
+  if (typeof d.statusOn === 'boolean' && (await $.store.get('statusOn')) !== d.statusOn) {
+    await setStatusOn($, d.statusOn).catch(() => {})
+  }
+  if (d.theme !== undefined) {
+    const kept = ((await $.store.get('theme')) as { slug: string } | undefined)?.slug ?? null
+    const wanted = d.theme?.slug ?? null
+    if (kept !== wanted) await applyTheme($, wanted).catch(() => {})
+  }
+}
+
 async function loadSettings($: EngineInterface) {
   const saved = {
     zenOn: (await $.store.get('zenOn')) as boolean | undefined,
     zenTheme: (await $.store.get('zenTheme')) as ZenTheme | undefined,
     zenCustom: (await $.store.get('zenCustom')) as ZenColors | undefined,
+    zenCollapsed: (await $.store.get('zenCollapsed')) as boolean | undefined,
     effort: (await $.store.get('effort')) as Effort | undefined,
   }
   if (saved.zenOn !== undefined) await update($, zenOn, () => saved.zenOn!)
+  if (saved.zenCollapsed !== undefined) await update($, zenCollapsed, () => saved.zenCollapsed!)
   if (saved.zenTheme !== undefined && ZEN_THEMES.includes(saved.zenTheme)) await update($, zenTheme, () => saved.zenTheme!)
   if (saved.zenCustom !== undefined) await update($, zenCustom, () => saved.zenCustom!)
   if (saved.effort !== undefined && EFFORTS.includes(saved.effort)) await update($, effort, () => saved.effort!)
@@ -617,7 +692,7 @@ async function drawZenBand($: EngineInterface, e: RenderInput<'AbovePrompt'>) {
       plain
       dimColor
       label={isCollapsed ? '[+]' : '[–]'}
-      onPress={() => update($, zenCollapsed, c => !c)}
+      onPress={async () => $.store.set('zenCollapsed', await update($, zenCollapsed, c => !c))}
     />
   )
 
@@ -930,6 +1005,21 @@ async function drawPane($: EngineInterface, e: RenderInput<'Pane'>, panel: Panel
       'mode',
     ),
     row('4', 'Status line', (await read($, statusOn)) ? 'on' : 'off', 'status'),
+    heading('Default'),
+    <Button
+      key="defaults-save"
+      plain
+      hotkey="s"
+      label="★ Save as default for every session"
+      onPress={() => saveDefaults($).catch((error: unknown) => $.ui.toast(`Could not save: ${String(error)}`))}
+    />,
+    <Button
+      key="defaults-forget"
+      plain
+      dimColor
+      label="Forget the saved default"
+      onPress={() => forgetDefaults($).catch((error: unknown) => $.ui.toast(`Could not forget: ${String(error)}`))}
+    />,
   ])
 }
 
@@ -1115,6 +1205,9 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    try {
+      await applyDefaults($)
+    } catch {}
     await loadSettings($)
     await loadThemes($)
     await loadStatus($)
